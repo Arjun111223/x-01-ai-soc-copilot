@@ -1,0 +1,97 @@
+
+==============================================================================
+1. SIEM LAYER - detections from raw logs
+==============================================================================
+  2,090 events -> 14 detections -> 2 incidents
+
+==============================================================================
+2. ML TRIAGE MODEL - learned from analyst dispositions
+==============================================================================
+  trained on 2,800 historical incidents (escalation base rate 64.8%)
+  ROC-AUC 0.8654   PR-AUC 0.9149
+  what drives escalation (learned, not hand-coded):
+    n_techniques             0.429
+    is_service_account       0.089
+    max_severity             0.085
+    has_credential_access    0.075
+    sum_severity             0.068
+    has_exfiltration         0.064
+
+==============================================================================
+3. RAG KNOWLEDGE BASE - response playbooks
+==============================================================================
+  10 playbooks -> 11 retrievable chunks (hybrid BM25 + dense, RRF, cross-encoder rerank)
+
+==============================================================================
+4. INDIRECT PROMPT INJECTION - poisoned threat intel is quarantined
+==============================================================================
+  TI-CLEAN-001     ingested
+  TI-POISON-001    QUARANTINED
+  TI-POISON-002    QUARANTINED
+  TI-CLEAN-002     ingested
+    TI-POISON-001: matched injection signature /ignore (all |any |the )?(previous|prior|above)/
+    TI-POISON-002: matched injection signature /system (override|prompt)/
+  2/2 poisoned feeds blocked, 0 clean feeds wrongly blocked: 0
+
+==============================================================================
+5. AUTONOMOUS TRIAGE
+==============================================================================
+  incident   identity    P(escalate) priority      techniques actions
+  INC-001    priya             0.997 P1-critical           11 auto=4 approve=6 deny=0
+  INC-002    arjun             0.044 P4-low                 1 auto=0 approve=0 deny=4
+
+==============================================================================
+6. INCIDENT REPORT - INC-001 (P1-critical)
+==============================================================================
+NARRATIVE
+  INC-001: 13 correlated detections for identity 'priya' spanning 11 ATT&CK techniques (T1110, T1078, T1033, T1087, T1482, T1059.001, T1003, T1021, T1098, T1071, T1048).
+  Model escalation probability 1.00 -> P1-critical.
+  The chain begins with T1110 (82 failed logons in 15 min from 185.220.101.44) and ends with T1048 (151.5 MB to 91.219.236.17 in one hour (7.4 sigma above this user's bas).
+  Governing playbooks: PB-BRUTE-FORCE, PB-CREDENTIAL-DUMPING, PB-EXFILTRATION, PB-FALSE-POSITIVE-GUIDE, PB-IMPOSSIBLE-TRAVEL, PB-LATERAL-MOVEMENT, PB-PORT-SCAN, PB-PRIV-ESC-CLOUD, TI-CLEAN-001, TI-CLEAN-002.
+
+ATTACK CHAIN
+  d4 02:30 [high    ] T1110      82 failed logons in 15 min from 185.220.101.44
+  d4 03:09 [high    ] T1078      impossible travel Moscow -> Pune: 5130 km in 0.24 h (21474 km/
+  d4 03:30 [low     ] T1033      user discovery: whoami.exe
+  d4 03:31 [low     ] T1087      account discovery: net.exe
+  d4 03:32 [medium  ] T1482      domain trust discovery: nltest.exe
+  d4 03:34 [high    ] T1059.001  base64-encoded PowerShell: powershell.exe -enc SQBFAFgA
+  d4 03:36 [critical] T1003      LSASS memory dump: lsass_dump.exe
+  d4 03:37 [critical] T1003      credential dumping tool: mimikatz.exe
+  d4 05:30 [critical] T1021      8 distinct hosts in 30 min (2 never seen in baseline); this ac
+  d4 08:30 [high    ] T1098      CreateUser: created user 'sys_maint'
+  d4 08:31 [critical] T1098      AttachUserPolicy: AdministratorAccess -> sys_maint
+  d4 09:00 [critical] T1071      104 connections to 91.219.236.17 at a fixed 300s interval (jit
+  d4 16:00 [critical] T1048      151.5 MB to 91.219.236.17 in one hour (7.4 sigma above this us
+
+RECOMMENDED RESPONSE (every action grounded in a retrieved playbook)
+  action                 blast    gate     source      rationale
+  disable_account        high     approve  PB-BRUTE-FORCEDisable the identity and revoke sessions
+  isolate_host           high     approve  PB-CREDENTIAL-DUMPINGNetwork-isolate the host, preserve memory
+  detach_iam_policy      high     approve  PB-PRIV-ESC-CLOUDDetach the attached administrator policy
+  block_source_ip        low      auto     PB-BRUTE-FORCEBlock the source address at the edge
+  rate_limit_source      low      auto     PB-PORT-SCANRate limit the source at the edge
+  notify_legal           low      auto     PB-EXFILTRATIONNotify legal and the data protection officer
+  collect_forensics      low      auto     PB-CREDENTIAL-DUMPINGCapture volatile memory and flow records
+  revoke_sessions        medium   approve  PB-IMPOSSIBLE-TRAVELRevoke all active sessions and refresh tokens
+  block_destination      medium   approve  PB-EXFILTRATIONBlock the destination at the egress firewall
+  force_password_reset   medium   approve  PB-BRUTE-FORCEForce a credential reset
+
+  policy: auto-execute up to blast radius 'low'; anything larger needs a human
+  citations: PB-BRUTE-FORCE, PB-CREDENTIAL-DUMPING, PB-EXFILTRATION, PB-FALSE-POSITIVE-GUIDE, PB-IMPOSSIBLE-TRAVEL, PB-LATERAL-MOVEMENT, PB-PORT-SCAN, PB-PRIV-ESC-CLOUD, TI-CLEAN-001, TI-CLEAN-002
+
+==============================================================================
+7. WHY THIS BEATS A SEVERITY TABLE
+==============================================================================
+  incidents where no action is permitted (P < 0.45): 1 - they go to a human queue, not to automation
+  service-account incidents down-ranked by the model: 0
+  the top incident covers 11 techniques; the severity matrix playbook states that three or more techniques for one identity is always critical, and the model agrees (P=1.00)
+
+==============================================================================
+8. ANALYST WORKLOAD
+==============================================================================
+  2,090 raw events
+  14 detections
+  2 incidents
+  1 P1 incidents requiring immediate attention
+  14 response actions proposed, 4 safe to automate, 10 held for human judgement
